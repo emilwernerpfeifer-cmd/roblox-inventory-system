@@ -1,24 +1,26 @@
 # Roblox Inventory System
 
-Modular, pure-functional inventory for Roblox (Luau).
+A clean, modular inventory system for Roblox (Luau).
 
-Extracted and cleaned from the Dead Horizon project so it can be dropped into other games without the original game’s data or systems.
+Built so you can drop it into any game without bringing the whole original project with it.  
+You provide your own item catalog and balancing numbers — the system handles containers, weight, slots, equipment and error handling.
 
-## Features
+## Why this exists
 
-- Immutable operations (never mutates the container you pass in)
-- Revision counter on every successful change
-- Weight + overload support (inventories can go over 100 %)
-- Size classes (`small` / `medium` / `large`) for storages
-- Stacking, equipment slots, hotbar
-- Stable error codes via `Result`
-- Game-agnostic – you provide the item catalog and config
+Many Roblox inventories are tightly coupled to one game. This one was extracted from a larger project and cleaned up so other developers can actually use it.
+
+- Pure functions (you always get a new container back)
+- Revision number on every successful change
+- Weight + overload support
+- Size limits for storages
+- Equipment and hotbar ready
+- Stable error codes instead of random strings
 
 ## Quick start
 
 ```luau
-local Inventory = require(script.Parent.Inventory)
-local catalog = require(script.Parent.YourItemCatalog) -- must have .get(typeId)
+local Inventory = require(game.ReplicatedStorage.InventorySystem.Inventory)
+local catalog = require(game.ReplicatedStorage.InventorySystem.ExampleCatalog)
 
 local config = {
 	Inventory = { Slots = 24, MaxWeight = 30000, HotbarSlots = 8 },
@@ -35,28 +37,36 @@ local inv = Inventory.new(catalog, config)
 
 local result = inv:createInventory("player_42")
 if result.ok then
-	print(result.value.revision) -- 0
+	print("Created inventory, revision:", result.value.revision)
+else
+	warn("Failed:", result.code)
 end
 ```
 
-## Item Catalog contract
+## What you need to provide
 
-Your catalog module must expose:
+Your catalog module only needs one function:
 
 ```luau
-function catalog.get(typeId: string): ItemDefinition?
+function catalog.get(typeId: string)
+	return {
+		weight = 250,          -- grams
+		maxStack = 10,
+		size = "small",        -- optional: "small" | "medium" | "large"
+		equipSlot = "torso",   -- optional
+		slotBonus = 4,         -- optional
+		weightBonus = 2000,    -- optional
+	}
+end
 ```
 
-`ItemDefinition` should at least contain:
-- `weight: number`
-- `maxStack: number`
-- optional `size`, `equipSlot`, `slotBonus`, `weightBonus`, `hasCondition`
+Everything else (names, descriptions, effects, icons, etc.) stays in your game.
 
-## Status
+## Current status
 
-This is a clean modular foundation based on the original Dead Horizon inventory logic.
-Core creation and query functions are included. Full add / remove / transfer / equip operations can be added following the same pure style.
+Core creation and query functions are included and ready to use.  
+Full add / remove / transfer / equip operations follow the same style and can be added later without changing the public API.
 
 ## License
 
-MIT
+MIT — use it, change it, ship it.

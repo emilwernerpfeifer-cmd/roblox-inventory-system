@@ -2,18 +2,17 @@
 --[[
 	Modular Inventory System for Roblox (Luau)
 
-	Pure functional design:
-	- Operations never mutate the input container.
-	- Success returns a new container with revision + 1.
-	- Failure returns a Result.err with a stable code.
+	Design goals:
+	- Pure functions: never mutate the container you pass in
+	- Success → new container with revision + 1
+	- Failure → Result.err with a stable code (never throws on bad input)
+	- Game-agnostic: you provide the item catalog and config
 
-	Usage:
+	Quick start:
 		local Inventory = require(path.to.Inventory)
-		local catalog = require(path.to.YourItemCatalog)
-		local config = { Limits = { ... }, Inventory = { Slots = 24, MaxWeight = 30000, HotbarSlots = 8 } }
-
+		local catalog = require(path.to.ExampleCatalog) -- or your own
 		local inv = Inventory.new(catalog, config)
-		local result = inv.createInventory("player_123")
+		local result = inv:createInventory("player_1")
 ]]
 
 local Result = require("./Result")
@@ -30,7 +29,7 @@ export type AddChange = { container: Container, instanceIds: { string } }
 local Inventory = {}
 Inventory.__index = Inventory
 
--- Error codes (stable strings)
+-- Stable error codes. Use these in your UI / localization instead of free text.
 Inventory.Codes = table.freeze({
 	INVALID_CONTAINER = "INVALID_CONTAINER",
 	INVALID_SLOT = "INVALID_SLOT",
@@ -50,14 +49,25 @@ Inventory.Codes = table.freeze({
 	DUPLICATE_ID = "DUPLICATE_ID",
 })
 
-function Inventory.new(itemCatalog: any, config: any)
+--[[
+	Create a new inventory system bound to a catalog and config.
+
+	catalog must implement:
+		catalog.get(typeId: string) -> ItemDefinition? 
+
+	config is optional and can contain:
+		Inventory = { Slots, MaxWeight, HotbarSlots }
+		Storage = { Slots, MaxWeight }
+		Limits = { MaxSlots, OverloadFactor, MaxCondition, MaxIdLength, ... }
+]]
+function Inventory.new(itemCatalog: any, config: any?)
 	local self = setmetatable({}, Inventory)
 	self.catalog = itemCatalog
 	self.config = config or {}
 	self.limits = self.config.Limits or {
 		MaxSlots = 120,
 		MaxMaxWeight = 1000000,
-		OverloadFactor = 1.5,
+		OverloadFactor = 1.5, -- inventories may go up to 150% weight
 		MaxOperationQuantity = 10000,
 		MaxCondition = 100,
 		MaxIdLength = 64,
@@ -70,10 +80,12 @@ end
 
 -- Helpers ----------------------------------------------------------------
 
+-- Whole number in range (rejects NaN, Infinity, floats)
 local function isWhole(value: any, min: number, max: number): boolean
 	return type(value) == "number" and value >= min and value <= max and value % 1 == 0
 end
 
+-- Avoid -0 (JSON round-trip issue in Roblox)
 local function plain(value: any): any
 	return if value == 0 then 0 else value
 end
@@ -82,10 +94,14 @@ local function isText(value: any, maxLength: number): boolean
 	return type(value) == "string" and #value >= 1 and #value <= maxLength
 end
 
+-- Public queries ----------------------------------------------------------
+
+-- Get item definition from the bound catalog
 function Inventory:getDefinition(typeId: string): ItemDefinition?
 	return self.catalog.get(typeId)
 end
 
+-- Total weight in grams (slots + equipment)
 function Inventory:weight(container: Container): number
 	local total = 0
 	for _, item in container.slots do
@@ -105,6 +121,7 @@ function Inventory:weight(container: Container): number
 	return total
 end
 
+-- Current number of slots (base + bonuses from equipped items)
 function Inventory:capacity(container: Container): number
 	local total = container.baseSlots
 	for _, item in container.equipment do
@@ -116,6 +133,7 @@ function Inventory:capacity(container: Container): number
 	return math.clamp(math.floor(total), 0, self.limits.MaxSlots)
 end
 
+-- Maximum weight including equipment bonuses
 function Inventory:maxWeight(container: Container): number
 	local total = container.baseMaxWeight
 	for _, item in container.equipment do
@@ -127,6 +145,7 @@ function Inventory:maxWeight(container: Container): number
 	return total
 end
 
+-- Hard weight limit (inventories can overload up to OverloadFactor)
 function Inventory:hardLimit(container: Container): number
 	local maxW = self:maxWeight(container)
 	if container.kind == "inventory" then
@@ -135,15 +154,31 @@ function Inventory:hardLimit(container: Container): number
 	return maxW
 end
 
+-- Useful for UI: current weight, max, hard limit, overloaded flag
+function Inventory:weightStatus(container: Container)
+	local weight = self:weight(container)
+	local maxWeight = self:maxWeight(container)
+	return {
+		weight = weight,
+		maxWeight = maxWeight,
+		hardMaxWeight = self:hardLimit(container),
+		overloaded = weight > maxWeight,
+	}
+end
+
 -- Creation ----------------------------------------------------------------
 
+--[[
+	Create a player inventory.
+	Uses config.Inventory or sensible defaults.
+]]
 function Inventory:createInventory(id: string): Result.Result<Container>
 	local slots = (self.config.Inventory and self.config.Inventory.Slots) or 24
 	local maxWeight = (self.config.Inventory and self.config.Inventory.MaxWeight) or 30000
 	local hotbarSlots = (self.config.Inventory and self.config.Inventory.HotbarSlots) or 8
 
 	if not isText(id, self.limits.MaxIdLength) then
-		return Result.err(Inventory.Codes.INVALID_ID)
+		return Result.err(Inventory.Codes.INVALID_ID, "Inventory id is empty or too long")
 	end
 
 	local hotbar = table.create(hotbarSlots, "")
@@ -161,12 +196,21 @@ function Inventory:createInventory(id: string): Result.Result<Container>
 	})
 end
 
-function Inventory:createStorage(id: string, slots: number?, maxWeight: number?, maxSize: SizeClass?): Result.Result<Container>
+--[[
+	Create a storage container (chest, crate, fridge, ...).
+	maxSize limits which item sizes can be put inside (optional).
+]]
+function Inventory:createStorage(
+	id: string,
+	slots: number?,
+	maxWeight: number?,
+	maxSize: SizeClass?
+): Result.Result<Container>
 	slots = slots or ((self.config.Storage and self.config.Storage.Slots) or 12)
 	maxWeight = maxWeight or ((self.config.Storage and self.config.Storage.MaxWeight) or 200000)
 
 	if not isText(id, self.limits.MaxIdLength) then
-		return Result.err(Inventory.Codes.INVALID_ID)
+		return Result.err(Inventory.Codes.INVALID_ID, "Storage id is empty or too long")
 	end
 
 	return Result.ok({
@@ -182,8 +226,27 @@ function Inventory:createStorage(id: string, slots: number?, maxWeight: number?,
 	})
 end
 
--- Note: Add, remove, transfer, equip etc. follow the same pure style.
--- Full operation implementations can be extended from the original Dead Horizon system.
--- This modular shell is ready to receive them while staying independent of any single game.
+-- Count how many of a specific item type are in the container (slots + equipment)
+function Inventory:count(container: Container, typeId: string): number
+	local total = 0
+	for _, item in container.slots do
+		if item and item.typeId == typeId then
+			total += item.quantity
+		end
+	end
+	for _, item in container.equipment do
+		if item.typeId == typeId then
+			total += item.quantity
+		end
+	end
+	return total
+end
+
+--[[
+	Note for extenders:
+	The original Dead Horizon system has full add / remove / transfer / equip
+	operations that follow the same pure style (return new container or error).
+	You can add them here while keeping the catalog and config injectable.
+]]
 
 return Inventory
