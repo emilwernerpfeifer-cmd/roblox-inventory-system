@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.0 - 2026-12-31
+
+### Added
+- Pure `add(container, typeId, quantity, meta?)` — stacks into existing stacks first, then free slots. Returns new container + instanceIds
+- Pure `remove(container, typeId, quantity)` — removes from largest stacks first
+- Pure `transfer(from, to, typeId, quantity)` — returns both new containers
+- `cloneContainer` helper for immutable updates
+
 ## v1.0.0 - 2026-12-31
 
 ### Added
