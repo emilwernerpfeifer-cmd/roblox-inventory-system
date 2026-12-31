@@ -67,6 +67,10 @@ Everything else (names, descriptions, effects, icons, etc.) stays in your game.
 Core creation and query functions are included and ready to use.  
 Full add / remove / transfer / equip operations follow the same style and can be added later without changing the public API.
 
+## Credits
+
+Wenn du dieses System in deinem Spiel oder Projekt verwendest, erwähne bitte **emilwernerpfeifer** in den Credits / About / Beschreibung.
+
 ## License
 
 MIT — use it, change it, ship it.
