@@ -94,6 +94,28 @@ local function isText(value: any, maxLength: number): boolean
 	return type(value) == "string" and #value >= 1 and #value <= maxLength
 end
 
+local function cloneContainer(container: Container): Container
+	local slots = table.create(#container.slots, false)
+	for i, item in container.slots do
+		slots[i] = if item then table.clone(item) else false
+	end
+	local equipment = {}
+	for slot, item in container.equipment do
+		equipment[slot] = table.clone(item)
+	end
+	return {
+		id = container.id,
+		kind = container.kind,
+		revision = container.revision + 1,
+		baseSlots = container.baseSlots,
+		baseMaxWeight = container.baseMaxWeight,
+		slots = slots,
+		equipment = equipment,
+		hotbar = table.clone(container.hotbar),
+		maxSize = container.maxSize,
+	}
+end
+
 -- Public queries ----------------------------------------------------------
 
 -- Get item definition from the bound catalog
@@ -242,11 +264,141 @@ function Inventory:count(container: Container, typeId: string): number
 	return total
 end
 
+-- Operations ----------------------------------------------------------------
+
 --[[
-	Note for extenders:
-	The original Dead Horizon system has full add / remove / transfer / equip
-	operations that follow the same pure style (return new container or error).
-	You can add them here while keeping the catalog and config injectable.
+	Add items of a given type into the container (stacks into existing stacks first, then free slots).
+	Returns a new container + the instanceIds that were created/updated.
 ]]
+function Inventory:add(container: Container, typeId: string, quantity: number, meta: { [string]: any }?): Result.Result<AddChange>
+	if not isWhole(quantity, 1, self.limits.MaxOperationQuantity) then
+		return Result.err(Inventory.Codes.INVALID_QUANTITY, "Quantity must be a positive whole number")
+	end
+
+	local def = self:getDefinition(typeId)
+	if not def then
+		return Result.err(Inventory.Codes.UNKNOWN_ITEM, `Unknown item type: {typeId}`)
+	end
+
+	local newContainer = cloneContainer(container)
+	local remaining = quantity
+	local instanceIds: { string } = {}
+
+	-- First try to stack into existing stacks
+	for i, item in newContainer.slots do
+		if item and item.typeId == typeId and item.quantity < def.maxStack then
+			local space = def.maxStack - item.quantity
+			local addAmount = math.min(space, remaining)
+			item.quantity += addAmount
+			remaining -= addAmount
+			table.insert(instanceIds, item.instanceId)
+			if remaining <= 0 then
+				break
+			end
+		end
+	end
+
+	-- Then fill free slots
+	if remaining > 0 then
+		for i = 1, #newContainer.slots do
+			if not newContainer.slots[i] then
+				local addAmount = math.min(def.maxStack, remaining)
+				local instanceId = `{typeId}_{os.clock()}_{math.random(1000, 9999)}`
+				newContainer.slots[i] = {
+					typeId = typeId,
+					instanceId = instanceId,
+					quantity = addAmount,
+					condition = def.hasCondition and self.limits.MaxCondition or 100,
+					meta = meta or {},
+				}
+				table.insert(instanceIds, instanceId)
+				remaining -= addAmount
+				if remaining <= 0 then
+					break
+				end
+			end
+		end
+	end
+
+	if remaining > 0 then
+		return Result.err(Inventory.Codes.NOT_ENOUGH_SPACE, "Not enough free slots")
+	end
+
+	-- Weight check
+	local newWeight = self:weight(newContainer)
+	local hardLimit = self:hardLimit(newContainer)
+	if newWeight > hardLimit then
+		return Result.err(Inventory.Codes.TOO_HEAVY, "Would exceed hard weight limit")
+	end
+
+	return Result.ok({ container = newContainer, instanceIds = instanceIds })
+end
+
+--[[
+	Remove a quantity of an item type from the container (from stacks, highest quantity first).
+]]
+function Inventory:remove(container: Container, typeId: string, quantity: number): Result.Result<Change>
+	if not isWhole(quantity, 1, self.limits.MaxOperationQuantity) then
+		return Result.err(Inventory.Codes.INVALID_QUANTITY, "Quantity must be a positive whole number")
+	end
+
+	if self:count(container, typeId) < quantity then
+		return Result.err(Inventory.Codes.NOT_ENOUGH_ITEMS, "Not enough items of that type")
+	end
+
+	local newContainer = cloneContainer(container)
+	local remaining = quantity
+
+	-- Remove from slots (prefer larger stacks)
+	local slotIndices = {}
+	for i, item in newContainer.slots do
+		if item and item.typeId == typeId then
+			table.insert(slotIndices, i)
+		end
+	end
+	table.sort(slotIndices, function(a, b)
+		return (newContainer.slots[a] :: ItemInstance).quantity > (newContainer.slots[b] :: ItemInstance).quantity
+	end)
+
+	for _, i in slotIndices do
+		local item = newContainer.slots[i] :: ItemInstance
+		local removeAmount = math.min(item.quantity, remaining)
+		item.quantity -= removeAmount
+		remaining -= removeAmount
+		if item.quantity <= 0 then
+			newContainer.slots[i] = false
+		end
+		if remaining <= 0 then
+			break
+		end
+	end
+
+	return Result.ok({ container = newContainer })
+end
+
+--[[
+	Transfer items from one container to another (pure: returns both new containers).
+]]
+function Inventory:transfer(
+	from: Container,
+	to: Container,
+	typeId: string,
+	quantity: number
+): Result.Result<{ from: Container, to: Container }>
+	local removeResult = self:remove(from, typeId, quantity)
+	if not removeResult.ok then
+		return removeResult
+	end
+
+	local addResult = self:add(removeResult.value.container, typeId, quantity)
+	if not addResult.ok then
+		return addResult
+	end
+
+	return Result.ok({
+		from = removeResult.value.container,
+		to = addResult.value.container,
+	})
+end
 
 return Inventory
