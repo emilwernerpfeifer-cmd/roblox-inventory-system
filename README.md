@@ -1,6 +1,6 @@
 # Roblox Inventory System
 
-A clean, modular inventory system for Roblox (Luau).
+**v1.0.0** — A clean, modular inventory system for Roblox (Luau).
 
 Built so you can drop it into any game without bringing the whole original project with it.  
 You provide your own item catalog and balancing numbers — the system handles containers, weight, slots, equipment and error handling.
